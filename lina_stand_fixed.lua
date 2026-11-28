@@ -747,6 +747,8 @@ local F = {
     AutoBringActive = false, AutoBringTarget = nil, BringBusy = false,
     FollowMode = false,
     AutoInfo = false,
+    AnnounceRole = true, -- chat: "im murderer" / "im sheriff"
+    AnnounceGun = true,  -- chat: "gun is available"
 }
 
 -- getgenv().Owner = "username": that account can command this client (resolved to a UserId)
@@ -1128,8 +1130,9 @@ function F.doRejoin(say)
             -- getgenv() is wiped on teleport, so put the same values back before loading the loader again
             local e = getgenv()
             local function q(v) return v ~= nil and string.format("%q", tostring(v)) or "nil" end
-            local pre = ("getgenv().Script=%s getgenv().Owner=%s getgenv().DisableRendering=%s getgenv().FPSCap=%s "):format(
-                q(e.Script), q(e.Owner), tostring(e.DisableRendering ~= false), tostring(tonumber(e.FPSCap)))
+            local pre = ("getgenv().Script=%s getgenv().Owner=%s getgenv().DisableRendering=%s getgenv().FPSCap=%s getgenv().AnnounceRole=%s getgenv().AnnounceGun=%s "):format(
+                q(e.Script), q(e.Owner), tostring(e.DisableRendering ~= false), tostring(tonumber(e.FPSCap)),
+                tostring(F.AnnounceRole), tostring(F.AnnounceGun))
             queue_on_teleport(pre .. ([[
                 task.wait(2)
                 pcall(function() loadstring(game:HttpGet(%q))() end)
@@ -1252,20 +1255,22 @@ end
 for _, p in ipairs(Players:GetPlayers()) do bindFollowPlayer(p) end
 Players.PlayerAdded:Connect(bindFollowPlayer)
 
+-- "gun is available" announcer (chat message can be switched off with F.AnnounceGun)
 task.spawn(function()
     local hadGun = findGunDrop() ~= nil
     while alive() do
         task.wait(0.5)
         local hasGunNow = findGunDrop() ~= nil
         if hasGunNow and not hadGun then
-            sendGameChat("gun is available")
+            if F.AnnounceGun then sendGameChat("gun is available") end
             notifySay("Gun is available", "Info")
-            print("[" .. SCRIPT_NAME .. "] gun drop detected, posted to chat")
+            print("[" .. SCRIPT_NAME .. "] gun drop detected")
         end
         hadGun = hasGunNow
     end
 end)
 
+-- "im murderer" / "im sheriff" announcer (chat messages can be switched off with F.AnnounceRole)
 task.spawn(function()
     local wasMurderer, wasSheriff = isLocalMurderer(), false
     wasSheriff = ownsGunNow()
@@ -1274,12 +1279,12 @@ task.spawn(function()
         local isM = isLocalMurderer()
         local isS = ownsGunNow()
         if isM and not wasMurderer then
-            sendGameChat("im murderer")
+            if F.AnnounceRole then sendGameChat("im murderer") end
             notifySay("You are the murderer", "Warning")
             print("[" .. SCRIPT_NAME .. "] role: murderer")
         end
         if isS and not wasSheriff then
-            sendGameChat("im sheriff")
+            if F.AnnounceRole then sendGameChat("im sheriff") end
             notifySay("You are the sheriff", "Info")
             print("[" .. SCRIPT_NAME .. "] role: sheriff")
         end
@@ -1990,6 +1995,8 @@ function F.saveSettings()
             FollowMode = F.FollowMode,
             AutoInfo = F.AutoInfo,
             AinfoXP = F.AinfoXP,
+            AnnounceRole = F.AnnounceRole,
+            AnnounceGun = F.AnnounceGun,
         }))
     end)
 end
@@ -2006,6 +2013,8 @@ function F.loadSettings()
     if type(data.FollowMode) == "boolean" then F.FollowMode = data.FollowMode end
     if type(data.AutoInfo) == "boolean" then F.AutoInfo = data.AutoInfo end
     if type(data.AinfoXP) == "number" then F.AinfoXP = math.clamp(data.AinfoXP, 1, 1000) end
+    if type(data.AnnounceRole) == "boolean" then F.AnnounceRole = data.AnnounceRole end
+    if type(data.AnnounceGun) == "boolean" then F.AnnounceGun = data.AnnounceGun end
 end
 
 -- ===================== ADVERTISE =====================
@@ -2066,6 +2075,8 @@ lina's stand commands:
     !unwhitelist <user>   remove from whitelist
     !setmain <user>       set the "main account" bare !tp goes to (saved)
     !ainfo on|off [xp]     auto-post !info once your XP leaderstat reaches this value (default 20)
+    !rolechat on|off      "im murderer / im sheriff" chat messages on/off (saved; also a button on screen)
+    !gunchat on|off       "gun is available" chat message on/off (saved; also a button on screen)
     !advertise [on|off]   post the /standd ads to chat, alternating, every 60 seconds
     !leave                leave the game
     !time <0.5-10>        seconds spent per player (default 7)
@@ -2073,6 +2084,9 @@ lina's stand commands:
     !norender on|off      3D rendering off + black screen
     !dance [name|id]      jamal(default)/thel/gamgam/fly/zombie/headless/bug/kick/minibox or an animation id
     !help                 print this list to the F9 console
+
+  Loader options: getgenv().AnnounceRole = true/false, getgenv().AnnounceGun = true/false
+    (if set in the loader they override the saved value on every start)
 
   Void rules: every command first takes you OUT of the void, then the bot goes back by itself:
     !tp -> 15s later | !bring -> 4s after the reset | !fling/!loop -> 2s after the last fling
@@ -2088,13 +2102,14 @@ local COMMANDS = {
     stop = true, resume = true, whitelist = true, unwhitelist = true, leave = true, tp = true,
     reset = true, shoot = true, killall = true, setmain = true, bring = true, abring = true, dance = true,
     info = true, followmode = true, ainfo = true, standmode = true, rejoin = true, advertise = true,
-    autofarm = true,
+    autofarm = true, rolechat = true, gunchat = true,
 }
 local ADMIN = {
     time = true, friends = true, norender = true,
     whitelist = true, unwhitelist = true, leave = true,
     setmain = true, dance = true,
     ainfo = true, advertise = true,
+    rolechat = true, gunchat = true,
 }
 
 -- Debug trace: when a message that LOOKS like a command gets rejected, print exactly why to F9
@@ -2210,6 +2225,14 @@ function F.onChat(speaker, text)
         F.FollowMode = (v == "on")
         F.saveSettings()
         say("Follow mode: " .. v .. " (this bot resets when the main account dies/resets)", "Success")
+        return
+    elseif cmd == "rolechat" or cmd == "gunchat" then
+        local v = arg:lower()
+        if v ~= "on" and v ~= "off" then say("Usage: !" .. cmd .. " on|off", "Warning") return end
+        if cmd == "rolechat" then F.AnnounceRole = (v == "on") else F.AnnounceGun = (v == "on") end
+        F.saveSettings()
+        if F.refreshBtns then F.refreshBtns() end
+        say(cmd .. ": " .. v, "Success")
         return
     elseif cmd == "advertise" then
         local v = arg:lower()
@@ -2513,4 +2536,63 @@ do
 end
 
 F.loadSettings()
+
+-- Loader options win over the saved values: getgenv().AnnounceRole / getgenv().AnnounceGun (true/false).
+-- If they are not set in the loader (nil), the saved value (or the default, true) is used.
+do
+    local e = getgenv()
+    if e.AnnounceRole ~= nil then F.AnnounceRole = e.AnnounceRole ~= false end
+    if e.AnnounceGun ~= nil then F.AnnounceGun = e.AnnounceGun ~= false end
+end
+
+-- ===================== ANNOUNCE TOGGLE BUTTONS =====================
+-- Two small buttons (top left): "Role chat" and "Gun chat". DisplayOrder 101 keeps them above the
+-- NoRender black screen (100). Clicking saves the setting. !rolechat / !gunchat update them too.
+do
+    local guiParent
+    pcall(function() if gethui then guiParent = gethui() end end)
+    if not guiParent then pcall(function() guiParent = game:GetService("CoreGui") end) end
+    if not guiParent then guiParent = PlayerGui end
+
+    for _, par in ipairs({ guiParent, PlayerGui }) do
+        local old = par and par:FindFirstChild("AnnounceToggles")
+        if old then pcall(function() old:Destroy() end) end
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AnnounceToggles"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 101
+    pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+    gui.Parent = guiParent
+
+    local function mk(y, getter, setter, label)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(170, 30)
+        b.Position = UDim2.new(0, 10, 0, y)
+        b.BorderSizePixel = 0
+        b.TextColor3 = Color3.fromRGB(255, 255, 255)
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 14
+        b.AutoButtonColor = true
+        b.Parent = gui
+        local function refresh()
+            local on = getter()
+            b.Text = label .. ": " .. (on and "ON" or "OFF")
+            b.BackgroundColor3 = on and Color3.fromRGB(40, 120, 60) or Color3.fromRGB(120, 40, 40)
+        end
+        b.MouseButton1Click:Connect(function()
+            setter(not getter())
+            F.saveSettings()
+            refresh()
+        end)
+        refresh()
+        return refresh
+    end
+
+    local r1 = mk(10, function() return F.AnnounceRole end, function(v) F.AnnounceRole = v end, "Role chat")
+    local r2 = mk(46, function() return F.AnnounceGun end, function(v) F.AnnounceGun = v end, "Gun chat")
+    F.refreshBtns = function() r1() r2() end
+end
+
 OasisUI:Notify({ Title = SCRIPT_NAME, Content = "Fling loaded (commands only). Type !help for the list.", Type = "Success", Duration = 4 })
