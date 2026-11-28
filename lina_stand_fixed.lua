@@ -747,9 +747,6 @@ local F = {
     AutoBringActive = false, AutoBringTarget = nil, BringBusy = false,
     FollowMode = false,
     AutoInfo = false,
-    AnnounceRole = true, -- chat: "im murderer" / "im sheriff"
-    AnnounceGun = true,  -- chat: "gun is available"
-    Carpet = { On = false, TargetName = nil, Conn = nil, Step = nil, hrp = nil, hum = nil, origSize = nil, origCollide = nil, top = nil },
 }
 
 -- getgenv().Owner = "username": that account can command this client (resolved to a UserId)
@@ -1131,9 +1128,8 @@ function F.doRejoin(say)
             -- getgenv() is wiped on teleport, so put the same values back before loading the loader again
             local e = getgenv()
             local function q(v) return v ~= nil and string.format("%q", tostring(v)) or "nil" end
-            local pre = ("getgenv().Script=%s getgenv().Owner=%s getgenv().DisableRendering=%s getgenv().FPSCap=%s getgenv().AnnounceRole=%s getgenv().AnnounceGun=%s "):format(
-                q(e.Script), q(e.Owner), tostring(e.DisableRendering ~= false), tostring(tonumber(e.FPSCap)),
-                tostring(F.AnnounceRole), tostring(F.AnnounceGun))
+            local pre = ("getgenv().Script=%s getgenv().Owner=%s getgenv().DisableRendering=%s getgenv().FPSCap=%s "):format(
+                q(e.Script), q(e.Owner), tostring(e.DisableRendering ~= false), tostring(tonumber(e.FPSCap)))
             queue_on_teleport(pre .. ([[
                 task.wait(2)
                 pcall(function() loadstring(game:HttpGet(%q))() end)
@@ -1173,7 +1169,6 @@ function F.setVoid(state, internal)
     state = state and true or false
     if not internal then F.VoidWanted = state end
     if state and F.AF and F.AF.On then return end -- autofarm açıkken void'e girilmez
-    if state and F.Carpet and F.Carpet.On then return end -- carpet açıkken de girilmez
     if state == F.Void then return end
     F.Void = state
     if state then
@@ -1224,7 +1219,7 @@ task.spawn(function()
     while alive() do
         task.wait(0.25)
         if F.VoidWanted and not F.Void and F.cmdBusy <= 0 and tick() >= F.voidReturnAt
-            and not F.flingActive() and not F.Stand.On and not F.Carpet.On and not (F.AF and F.AF.On) and HRP() then
+            and not F.flingActive() and not F.Stand.On and not (F.AF and F.AF.On) and HRP() then
             F.setVoid(true, true)
         end
     end
@@ -1257,22 +1252,20 @@ end
 for _, p in ipairs(Players:GetPlayers()) do bindFollowPlayer(p) end
 Players.PlayerAdded:Connect(bindFollowPlayer)
 
--- "gun is available" announcer (chat message can be switched off with F.AnnounceGun)
 task.spawn(function()
     local hadGun = findGunDrop() ~= nil
     while alive() do
         task.wait(0.5)
         local hasGunNow = findGunDrop() ~= nil
         if hasGunNow and not hadGun then
-            if F.AnnounceGun then sendGameChat("gun is available") end
+            sendGameChat("gun is available")
             notifySay("Gun is available", "Info")
-            print("[" .. SCRIPT_NAME .. "] gun drop detected")
+            print("[" .. SCRIPT_NAME .. "] gun drop detected, posted to chat")
         end
         hadGun = hasGunNow
     end
 end)
 
--- "im murderer" / "im sheriff" announcer (chat messages can be switched off with F.AnnounceRole)
 task.spawn(function()
     local wasMurderer, wasSheriff = isLocalMurderer(), false
     wasSheriff = ownsGunNow()
@@ -1281,12 +1274,12 @@ task.spawn(function()
         local isM = isLocalMurderer()
         local isS = ownsGunNow()
         if isM and not wasMurderer then
-            if F.AnnounceRole then sendGameChat("im murderer") end
+            sendGameChat("im murderer")
             notifySay("You are the murderer", "Warning")
             print("[" .. SCRIPT_NAME .. "] role: murderer")
         end
         if isS and not wasSheriff then
-            if F.AnnounceRole then sendGameChat("im sheriff") end
+            sendGameChat("im sheriff")
             notifySay("You are the sheriff", "Info")
             print("[" .. SCRIPT_NAME .. "] role: sheriff")
         end
@@ -1476,8 +1469,8 @@ local DANCES = {
     gamgam = "129764254213842",
     fly = "77529400769588",
     zombie = "81931167118728",
-    bug2 = "121910449406737",
-    bug = "125793964445013",
+    headless = "84323682148776",
+    bug = "86036950557685",
     kick = "92249489340640",
     minibox = "113994067684875",
 }
@@ -1622,7 +1615,6 @@ function F.setStandMode(on, targetName)
         F.Stand.TargetName = targetName or F.Stand.TargetName
         if not F.Stand.TargetName then return false, "no target given" end
         if F.AF and F.AF.On then F.AFSet(false) end -- autofarm and stand mode can't run together
-        if F.Carpet.On then F.setCarpet(false) end -- carpet and stand mode can't run together
         if not F.Stand.On then F.Stand.PrevDance = currentDanceId end
         F.Stand.On = true
         if F.Void then F.setVoid(false, true) end
@@ -1635,142 +1627,6 @@ function F.setStandMode(on, targetName)
             startDance(F.Stand.PrevDance)
             F.Stand.PrevDance = nil
         end
-    end
-    return true
-end
-
--- ===================== FLY CARPET =====================
--- !carpet [user]: the bot lies flat under that player's feet like a carpet. It follows wherever the
--- rider walks, and every time the rider jumps the carpet climbs a bit higher (it stays up there).
--- If the rider drops off / lands lower, the carpet follows them back down. !carpet off to end.
-F.CarpetRise = 14                      -- studs per second the carpet climbs while the rider is jumping
-F.CarpetSize = Vector3.new(7, 7, 1)    -- carpet width x length x thickness (HumanoidRootPart is resized)
-F.CarpetLead = 0.1                     -- extra seconds the carpet runs ahead of the rider (on top of 2x ping), change with !carpetlead
-
-local function carpetRestoreChar(C)
-    local hrp = C.hrp
-    if hrp and hrp.Parent and C.origSize then hrp.Size = C.origSize end
-    if C.origCollide then
-        for part, cc in pairs(C.origCollide) do
-            if part and part.Parent then part.CanCollide = cc end
-        end
-    end
-    local hum = Hum()
-    if hum and C.hum == hum then
-        hum.PlatformStand = false
-        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
-    end
-    C.hrp, C.hum, C.origSize, C.origCollide = nil, nil, nil, nil
-end
-
-local function carpetSetupChar(C)
-    local hrp, hum = HRP(), Hum()
-    local char = LocalPlayer.Character
-    if not (hrp and hum and char) then return false end
-    C.hrp, C.hum, C.origSize, C.origCollide = hrp, hum, hrp.Size, {}
-    for _, part in ipairs(char:GetDescendants()) do
-        if part:IsA("BasePart") then C.origCollide[part] = part.CanCollide end
-    end
-    hrp.Size = F.CarpetSize
-    hum.PlatformStand = true
-    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-    return true
-end
-
-function F.carpetLoop()
-    local C = F.Carpet
-    if C.Conn then C.Conn:Disconnect() C.Conn = nil end
-    if C.Step then C.Step:Disconnect() C.Step = nil end
-
-    -- only the (flat, enlarged) root part collides, so the rider doesn't snag on the bot's limbs/head
-    C.Step = RunService.Stepped:Connect(function()
-        if not alive() or not C.On or not C.hrp then return end
-        local char = LocalPlayer.Character
-        if not char then return end
-        for _, part in ipairs(char:GetChildren()) do
-            if part:IsA("BasePart") then part.CanCollide = (part == C.hrp) end
-        end
-    end)
-
-    local rayParams = RaycastParams.new()
-    rayParams.FilterType = Enum.RaycastFilterType.Exclude
-    rayParams.IgnoreWater = true
-
-    C.Conn = RunService.Heartbeat:Connect(function(dt)
-        if not alive() or not C.On then return end
-        if F.busy then return end
-        local hrp = HRP()
-        if not hrp then return end
-        if C.hrp ~= hrp then -- first frame, or the bot respawned
-            C.hrp = nil
-            if not carpetSetupChar(C) then return end
-            C.top = nil
-        end
-
-        local plr = C.TargetName and Players:FindFirstChild(C.TargetName)
-        local tChar = plr and plr.Character
-        local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
-        local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
-        if not (tHrp and tHum) then return end
-        if hrp.Anchored then hrp.Anchored = false end
-
-        local feetDist = (tHum.RigType == Enum.HumanoidRigType.R6) and 3 or (tHum.HipHeight + tHrp.Size.Y / 2)
-        local tPos = tHrp.Position
-        local feetY = tPos.Y - feetDist
-        if not C.top then C.top = feetY end
-        local vel = tHrp.AssemblyLinearVelocity
-
-        -- altitude: climbs while the rider jumps, follows them down if they drop off
-        local jumping = tHum:GetState() == Enum.HumanoidStateType.Jumping or vel.Y > 8
-        if jumping then
-            C.top = C.top + F.CarpetRise * dt
-        elseif feetY < C.top - 1.5 then
-            C.top = feetY
-        end
-        -- never sink below the ground under the rider
-        rayParams.FilterDescendantsInstances = { LocalPlayer.Character, tChar }
-        local hit = workspace:Raycast(tPos, Vector3.new(0, -500, 0), rayParams)
-        if hit and C.top < hit.Position.Y then C.top = hit.Position.Y end
-
-        -- horizontal: glued under the rider. The lead covers network latency (2x ping + F.CarpetLead), and the
-        -- carpet's own velocity is matched to the rider's so other clients extrapolate it instead of lagging behind.
-        local okPing, ping = pcall(function() return LocalPlayer:GetNetworkPing() end)
-        if not okPing or type(ping) ~= "number" then ping = 0.05 end
-        local flat = Vector3.new(vel.X, 0, vel.Z)
-        local lead = flat * (ping * 2 + F.CarpetLead)
-        if lead.Magnitude > 12 then lead = lead.Unit * 12 end
-        local look = tHrp.CFrame.LookVector
-        local yaw = (look.X ~= 0 or look.Z ~= 0) and math.atan2(-look.X, -look.Z) or 0
-        hrp.CFrame = CFrame.new(tPos.X + lead.X, C.top - F.CarpetSize.Z / 2, tPos.Z + lead.Z)
-            * CFrame.Angles(0, yaw, 0) * CFrame.Angles(math.rad(90), 0, 0)
-        hrp.AssemblyLinearVelocity = Vector3.new(flat.X, jumping and F.CarpetRise or 0, flat.Z)
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-
-function F.setCarpet(on, targetName)
-    local C = F.Carpet
-    on = on and true or false
-    if on then
-        if targetName and targetName:lower() == LocalPlayer.Name:lower() then
-            return false, "can't be a carpet for yourself"
-        end
-        C.TargetName = targetName or C.TargetName
-        if not C.TargetName then return false, "no target given" end
-        if F.AF and F.AF.On then F.AFSet(false) end
-        if F.Stand.On then F.setStandMode(false) end
-        if F.Void then F.setVoid(false, true) end
-        C.On = true
-        C.top = nil
-        F.carpetLoop()
-    else
-        C.On = false
-        if C.Conn then C.Conn:Disconnect() C.Conn = nil end
-        if C.Step then C.Step:Disconnect() C.Step = nil end
-        carpetRestoreChar(C)
-        F.holdVoid(2)
     end
     return true
 end
@@ -2099,7 +1955,6 @@ do
     function F.AFSet(on, typ)
         if on then
             if F.Stand.On then F.setStandMode(false) end
-            if F.Carpet.On then F.setCarpet(false) end
             AF.Type = typ or AF.Type or "Coin"
             AF.container, AF.containerCheck = nil, 0
             AF.allDone, AF.bagBusy, AF.collected, AF.total = false, false, 0, 0
@@ -2135,9 +1990,6 @@ function F.saveSettings()
             FollowMode = F.FollowMode,
             AutoInfo = F.AutoInfo,
             AinfoXP = F.AinfoXP,
-            AnnounceRole = F.AnnounceRole,
-            AnnounceGun = F.AnnounceGun,
-            CarpetLead = F.CarpetLead,
         }))
     end)
 end
@@ -2154,9 +2006,6 @@ function F.loadSettings()
     if type(data.FollowMode) == "boolean" then F.FollowMode = data.FollowMode end
     if type(data.AutoInfo) == "boolean" then F.AutoInfo = data.AutoInfo end
     if type(data.AinfoXP) == "number" then F.AinfoXP = math.clamp(data.AinfoXP, 1, 1000) end
-    if type(data.AnnounceRole) == "boolean" then F.AnnounceRole = data.AnnounceRole end
-    if type(data.AnnounceGun) == "boolean" then F.AnnounceGun = data.AnnounceGun end
-    if type(data.CarpetLead) == "number" then F.CarpetLead = math.clamp(data.CarpetLead, 0, 1) end
 end
 
 -- ===================== ADVERTISE =====================
@@ -2199,15 +2048,12 @@ lina's stand commands:
     !standmode [user]      float beside that player's shoulder forever, dancing fly, follows them
     !standmode             (no name) stand-follow whoever typed the command
     !standmode off          stop stand mode, restores the previous dance
-    !carpet [user]        fly carpet: lie under that player's feet, follow them, climb higher every time they jump
-    !carpet               (no name) be the carpet for whoever typed the command
-    !carpet off           stop carpet mode (!stop does not end it)
     !stop                 stop EVERYTHING (fling, loops, bring) except the dance, and go back to the void
     !resume               resume the loop list
     !reset                reset your character
     !shoot                (sheriff) shoot the murderer once
     !killall              (murderer) knife aura for 5 seconds
-    !tp                   teleport to whoever typed the command
+    !tp                   teleport to the main account
     !tp <user>            teleport to that user
     !void / !unvoid       void hide on/off permanently (on by default)
     !followmode on|off    when the main account dies or !reset's, this bot auto-resets too
@@ -2220,9 +2066,6 @@ lina's stand commands:
     !unwhitelist <user>   remove from whitelist
     !setmain <user>       set the "main account" bare !tp goes to (saved)
     !ainfo on|off [xp]     auto-post !info once your XP leaderstat reaches this value (default 20)
-    !rolechat on|off      "im murderer / im sheriff" chat messages on/off (saved; also a button on screen)
-    !gunchat on|off       "gun is available" chat message on/off (saved; also a button on screen)
-    !carpetlead <0-1>     how far ahead of the rider the carpet runs, higher = less lag (default 0.1, saved)
     !advertise [on|off]   post the /standd ads to chat, alternating, every 60 seconds
     !leave                leave the game
     !time <0.5-10>        seconds spent per player (default 7)
@@ -2231,14 +2074,11 @@ lina's stand commands:
     !dance [name|id]      jamal(default)/thel/gamgam/fly/zombie/headless/bug/kick/minibox or an animation id
     !help                 print this list to the F9 console
 
-  Loader options: getgenv().AnnounceRole = true/false, getgenv().AnnounceGun = true/false
-    (if set in the loader they override the saved value on every start)
-
   Void rules: every command first takes you OUT of the void, then the bot goes back by itself:
     !tp -> 15s later | !bring -> 4s after the reset | !fling/!loop -> 2s after the last fling
     !reset -> 4s later | !shoot -> 3s later | !killall -> 2s after the aura | !stop -> right away
   The dance is always on and is never touched by !stop. Stand mode and autofarm are independent of !stop too
-  (use !standmode off / !autofarm off / !carpet off to end them). The bot does not hide in the void while autofarm, stand mode or carpet mode is on.
+  (use !standmode off / !autofarm off to end them). The bot does not hide in the void while autofarm or stand mode is on.
   GUI dance hook: getgenv().LinaDance("gamgam") or getgenv().LinaDance(1234567890)
 ]]
 
@@ -2248,14 +2088,13 @@ local COMMANDS = {
     stop = true, resume = true, whitelist = true, unwhitelist = true, leave = true, tp = true,
     reset = true, shoot = true, killall = true, setmain = true, bring = true, abring = true, dance = true,
     info = true, followmode = true, ainfo = true, standmode = true, rejoin = true, advertise = true,
-    autofarm = true, rolechat = true, gunchat = true, carpet = true, carpetlead = true,
+    autofarm = true,
 }
 local ADMIN = {
     time = true, friends = true, norender = true,
     whitelist = true, unwhitelist = true, leave = true,
     setmain = true, dance = true,
     ainfo = true, advertise = true,
-    rolechat = true, gunchat = true, carpetlead = true,
 }
 
 -- Debug trace: when a message that LOOKS like a command gets rejected, print exactly why to F9
@@ -2372,14 +2211,6 @@ function F.onChat(speaker, text)
         F.saveSettings()
         say("Follow mode: " .. v .. " (this bot resets when the main account dies/resets)", "Success")
         return
-    elseif cmd == "rolechat" or cmd == "gunchat" then
-        local v = arg:lower()
-        if v ~= "on" and v ~= "off" then say("Usage: !" .. cmd .. " on|off", "Warning") return end
-        if cmd == "rolechat" then F.AnnounceRole = (v == "on") else F.AnnounceGun = (v == "on") end
-        F.saveSettings()
-        if F.refreshBtns then F.refreshBtns() end
-        say(cmd .. ": " .. v, "Success")
-        return
     elseif cmd == "advertise" then
         local v = arg:lower()
         local on
@@ -2461,41 +2292,6 @@ function F.onChat(speaker, text)
             end
         end
         return
-    elseif cmd == "carpetlead" then
-        local n = tonumber(arg)
-        if n then
-            F.CarpetLead = math.clamp(n, 0, 1)
-            F.saveSettings()
-            say("Carpet lead: " .. F.CarpetLead .. "s", "Success")
-        else
-            say("Usage: !carpetlead <0-1> (higher = carpet runs further ahead of the rider, default 0.1)", "Warning")
-        end
-        return
-    elseif cmd == "carpet" then
-        local vl = arg:lower()
-        if vl == "off" then
-            F.setCarpet(false)
-            say("Carpet mode off.", "Info")
-        else
-            local targetName
-            if vl == "" or vl == "on" then
-                targetName = speaker.Name
-            else
-                local found = F.findPlayer(arg)
-                if not found then
-                    say("Player not found: " .. arg, "Warning")
-                    return
-                end
-                targetName = found.Name
-            end
-            local ok, err = F.setCarpet(true, targetName)
-            if ok then
-                say("Carpet mode on under " .. targetName .. ". Jump to climb. !carpet off to end.", "Success")
-            else
-                say(err or "Could not start carpet mode.", "Warning")
-            end
-        end
-        return
     elseif cmd == "reset" then
         F.runOutOfVoid(4, function() F.selfReset() end)
         say("Character reset.", "Info")
@@ -2546,16 +2342,7 @@ function F.onChat(speaker, text)
         F.runOutOfVoid(15, function()
             local hold = 1
             if arg == "" then
-                -- bare !tp: go to whoever typed it. Only when the command came from this client itself
-                -- (own chat / command file) there is nobody to go to, so fall back to the main account.
-                if speaker ~= LocalPlayer then
-                    if F.tpTo(speaker) then
-                        hold = 15
-                        say("Teleported to " .. speaker.Name .. ".", "Success")
-                    else
-                        say(speaker.Name .. "'s character is not loaded.", "Warning")
-                    end
-                elseif F.tpToMain() then
+                if F.tpToMain() then
                     hold = 15
                     say("Teleported to main account.", "Success")
                 else
@@ -2726,63 +2513,4 @@ do
 end
 
 F.loadSettings()
-
--- Loader options win over the saved values: getgenv().AnnounceRole / getgenv().AnnounceGun (true/false).
--- If they are not set in the loader (nil), the saved value (or the default, true) is used.
-do
-    local e = getgenv()
-    if e.AnnounceRole ~= nil then F.AnnounceRole = e.AnnounceRole ~= false end
-    if e.AnnounceGun ~= nil then F.AnnounceGun = e.AnnounceGun ~= false end
-end
-
--- ===================== ANNOUNCE TOGGLE BUTTONS =====================
--- Two small buttons (top left): "Role chat" and "Gun chat". DisplayOrder 101 keeps them above the
--- NoRender black screen (100). Clicking saves the setting. !rolechat / !gunchat update them too.
-do
-    local guiParent
-    pcall(function() if gethui then guiParent = gethui() end end)
-    if not guiParent then pcall(function() guiParent = game:GetService("CoreGui") end) end
-    if not guiParent then guiParent = PlayerGui end
-
-    for _, par in ipairs({ guiParent, PlayerGui }) do
-        local old = par and par:FindFirstChild("AnnounceToggles")
-        if old then pcall(function() old:Destroy() end) end
-    end
-
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "AnnounceToggles"
-    gui.ResetOnSpawn = false
-    gui.DisplayOrder = 101
-    pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
-    gui.Parent = guiParent
-
-    local function mk(y, getter, setter, label)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(170, 30)
-        b.Position = UDim2.new(0, 10, 0, y)
-        b.BorderSizePixel = 0
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 14
-        b.AutoButtonColor = true
-        b.Parent = gui
-        local function refresh()
-            local on = getter()
-            b.Text = label .. ": " .. (on and "ON" or "OFF")
-            b.BackgroundColor3 = on and Color3.fromRGB(40, 120, 60) or Color3.fromRGB(120, 40, 40)
-        end
-        b.MouseButton1Click:Connect(function()
-            setter(not getter())
-            F.saveSettings()
-            refresh()
-        end)
-        refresh()
-        return refresh
-    end
-
-    local r1 = mk(10, function() return F.AnnounceRole end, function(v) F.AnnounceRole = v end, "Role chat")
-    local r2 = mk(46, function() return F.AnnounceGun end, function(v) F.AnnounceGun = v end, "Gun chat")
-    F.refreshBtns = function() r1() r2() end
-end
-
 OasisUI:Notify({ Title = SCRIPT_NAME, Content = "Fling loaded (commands only). Type !help for the list.", Type = "Success", Duration = 4 })
